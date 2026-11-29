@@ -58,9 +58,16 @@ with zipfile.ZipFile(apk) as za, zipfile.ZipFile(aab) as zb:
         sys.exit('dex icinde ExtBoot sinifi yok (R8 silmis olabilir)')
     if not any(b'Lcom/webaa/extpack/BioBridge;' in za.read(n) for n in dex):
         sys.exit('dex icinde BioBridge sinifi yok (R8 silmis olabilir)')
-    for cls in ('BgService', 'OpenActivity', 'Links', 'Iam'):
+    for cls in ('BgService', 'OpenActivity', 'Links', 'Iam', 'Fb', 'SpaClient', 'SpaPath', 'Seg'):
         if not any(('Lcom/webaa/extpack/%s;' % cls).encode() in za.read(n) for n in dex):
             sys.exit('dex icinde %s sinifi yok (R8 silmis olabilir)' % cls)
+    for cls in ('com/google/firebase/analytics/FirebaseAnalytics', 'com/google/firebase/inappmessaging/FirebaseInAppMessaging', 'com/google/firebase/inappmessaging/display/FirebaseInAppMessagingDisplay'):
+        if not any(('L%s;' % cls).encode() in za.read(n) for n in dex):
+            sys.exit('dex icinde %s yok' % cls)
+    for ph in (b'WEBAA_GOOGLE_APP_ID', b'WEBAA_SENDER_ID', b'WEBAA_API_KEY', b'WEBAA_PROJECT_ID'):
+        ar = za.read('resources.arsc')
+        if (ph not in ar and ph.decode().encode('utf-16-le') not in ar) or ph not in zb.read('base/resources.pb'):
+            sys.exit('kaynak tablosunda yer tutucu yok: %s' % ph.decode())
     if 'base/res/xml/webaa_nsc.xml' not in bn:
         sys.exit('AAB icinde res/xml/webaa_nsc.xml yok')
     ia = [n for n in an if n.startswith('res/') and n.endswith('.png') and not n.endswith('.9.png') and is_icon(za.read(n))]
@@ -158,6 +165,27 @@ with zipfile.ZipFile(apk) as za, zipfile.ZipFile(aab) as zb:
     proot = ET.parse(pm).getroot()
     papp = proot.find('application')
     push = {'top': [conv(c) for c in proot if keep_top(c)], 'app': [conv(c) for c in papp if keep_app(c)] if papp is not None else []}
+
+    # Analytics + uygulama ici mesaj ayri listeye alinir: yalnizca anahtari acik uygulamanin manifestine eklenir
+    def is_fa(n):
+        return any(k in n for k in ('com.google.firebase.analytics.', 'com.google.firebase.inappmessaging.', 'com.google.firebase.abt.'))
+
+    registrars = []
+    for e in push['app']:
+        if e['tag'] == 'service' and e['attrs'].get('android:name') == 'com.google.firebase.components.ComponentDiscoveryService':
+            registrars += [c for c in e['children'] if is_fa(c['attrs'].get('android:name', ''))]
+            e['children'] = [c for c in e['children'] if not is_fa(c['attrs'].get('android:name', ''))]
+    push['app'] = [e for e in push['app'] if not is_fa(e['attrs'].get('android:name', ''))]
+    FA_PERMS = PERMS + ('com.google.android.gms.permission.AD_ID', 'android.permission.ACCESS_ADSERVICES_ATTRIBUTION', 'android.permission.ACCESS_ADSERVICES_AD_ID',
+                        'com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE')
+    have = [t['attrs'].get('android:name') for t in push['top']]
+    fa_top = [conv(c) for c in proot if c.tag == 'uses-permission' and nm(c) in FA_PERMS and nm(c) not in have]
+    fa_app = [conv(c) for c in papp if nm(c).startswith('com.google.android.gms.measurement.')]
+    analytics = {'registrars': registrars, 'top': fa_top, 'app': fa_app}
+    print('Analytics kayitcilari:', [r['attrs'].get('android:name') for r in registrars])
+    print('Analytics bilesenleri:', [t['attrs'].get('android:name') for t in fa_app], '| izinler:', [t['attrs'].get('android:name') for t in fa_top])
+    if not any('inappmessaging' in r['attrs'].get('android:name', '') for r in registrars) or not fa_app:
+        sys.exit('Analytics / uygulama ici mesaj bilesenleri birlesik manifestte bulunamadi')
     print('Push izinleri:', [t['attrs'].get('android:name') for t in push['top']])
     print('Push bilesenleri:', [t['attrs'].get('android:name') for t in push['app']])
     print('Cozulmeyen kaynak referanslari:', unresolved)
@@ -176,5 +204,5 @@ with zipfile.ZipFile(apk) as za, zipfile.ZipFile(aab) as zb:
         for n in bn:
             if n.startswith('base/res/') and not n.endswith('/'):
                 zo.writestr('aab/' + n[5:], zb.read(n))
-        zo.writestr('pack.json', json.dumps({'version': 7, 'api': 7, 'ext': 3, 'nscId': nsc_id, 'init': 'ads', 'billing': True, 'push': push, 'package': PKG, 'gmsVersion': gms, 'iconId': icon_id, 'iconApk': ia[0], 'iconAab': ib[0], 'billingActs': bacts}, indent=1))
+        zo.writestr('pack.json', json.dumps({'version': 9, 'api': 9, 'ext': 5, 'analytics': analytics, 'nscId': nsc_id, 'init': 'ads', 'billing': True, 'push': push, 'package': PKG, 'gmsVersion': gms, 'iconId': icon_id, 'iconApk': ia[0], 'iconAab': ib[0], 'billingActs': bacts}, indent=1))
 print('Paket:', out, os.path.getsize(out), 'bayt; dex:', dex)

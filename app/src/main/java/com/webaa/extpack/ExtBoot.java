@@ -2,6 +2,7 @@ package com.webaa.extpack;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.NotificationManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -35,12 +36,14 @@ import org.json.JSONObject;
  *   bio   : WebView'a "WebaaBioNative" (parmak izi / yuz tanima) koprusu
  *   notif : WebView'a "WebaaAndroid" koprusu: yerel bildirim, zamanlama, iptal, izin
  *   fcm   : ayni kopruye pushToken / subscribe / unsubscribe
- *   seg   : Push icin dil, ulke, Android ve uygulama surumu konularina abonelik
+ *   seg   : Push alici suzgeci konulari (dil, ulke, surumler, etkinlik, bildirim izni, kullanici kimligi, etiketler)
  *   edge  : sistem cubugu bosluklarini veren "WebaaInsetsNative" koprusu (--webaa-top... CSS degiskenleri)
  *   bg    : on plan hizmeti (BgService)
  *   splash: acilis ekrani suresi (ms); bildirim baglantisi bundan sonra acilir
  *   link  : Deep Link yonlendirme (dlScheme, dlHost, dlPath)
  *   site  : web adresi kaynakli uygulamanin baslangic adresi (dosyali uygulamada bos)
+ *   spa   : uygulama dosyalari sanal https adresinden sunulur (Android 8+)
+ *   analytics: Firebase Analytics ve Console uygulama ici mesaji
  * fcm acikken ayrica sistem bildirimine dokununca gelen adres acilir ve uygulama ici mesaj gosterilir.
  * Her adim try/catch icindedir: burada hata olsa da uygulama acilir ve calisir.
  */
@@ -58,7 +61,9 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     private String dlHost = "";
     private String dlPath = "";
     private String site = "";
-    private static final String PAGE = "file:///android_asset/index.html";
+    private boolean spa = false;
+    private boolean analytics = false;
+    private WeakReference<WebView> spaRef = null;
     private long splashMs = 0L;
     private long attachedAt = 0L;
     private volatile String insets = "0,0,0,0";
@@ -123,28 +128,41 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
             dlHost = j.optString("dlHost", "");
             dlPath = j.optString("dlPath", "");
             site = j.optString("site", "");
-            return bio || notif || fcm || seg || edge || bg || link;
+            spa = j.optBoolean("spa", false) && site.length() == 0 && Build.VERSION.SDK_INT >= 26;
+            analytics = j.optBoolean("analytics", false) && fcm;
+            return bio || notif || fcm || seg || edge || bg || link || spa;
         } catch (Throwable e) {
             return false;
         }
     }
 
-    /** Telefonun dili, ulkesi, Android surumu ve uygulama surum kodu Firebase konusu olur; degisenler guncellenir. */
-    private void segments(Context c) throws Exception {
+    private static String lastSeg = "";
+
+    /**
+     * Suzgec konularini telefonun su anki durumuna gore gunceller (bkz. Seg). Acilista, uygulama one gelince
+     * (bildirim izni ya da gun degismis olabilir) ve kimlik/etiket degisince calisir.
+     */
+    private static synchronized void segments(Context c) throws Exception {
         long vc = 1L;
         try {
             PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             vc = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode;
         } catch (Throwable ignored) {
         }
-        Locale loc = Locale.getDefault();
-        String[] raw = { "lang_" + loc.getLanguage(), "country_" + loc.getCountry(), "sdk_" + Build.VERSION.SDK_INT, "app_" + vc };
-        Set<String> now = new HashSet<String>();
-        for (String t : raw) {
-            if (t.endsWith("_")) continue;
-            now.add(t.replaceAll("[^A-Za-z0-9_.~%-]", "_"));
+        boolean on = true;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) on = nm.areNotificationsEnabled();
+            }
+        } catch (Throwable ignored) {
         }
+        Locale loc = Locale.getDefault();
         SharedPreferences sp = c.getSharedPreferences("webaa", Context.MODE_PRIVATE);
+        Set<String> now = Seg.topics(loc.getLanguage(), loc.getCountry(), Build.VERSION.SDK_INT, vc,
+                System.currentTimeMillis() / 86400000L, on, sp.getString("uid", ""), sp.getStringSet("tags", new HashSet<String>()));
+        String sig = new java.util.TreeSet<String>(now).toString();
+        if (sig.equals(lastSeg)) return;
         Set<String> old = sp.getStringSet("seg", new HashSet<String>());
         FirebaseMessaging fm = FirebaseMessaging.getInstance();
         if (old != null) {
@@ -154,6 +172,29 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
         }
         for (String t : now) fm.subscribeToTopic(t);
         sp.edit().putStringSet("seg", new HashSet<String>(now)).apply();
+        lastSeg = sig;
+    }
+
+    private static void syncSeg(Context c) {
+        try {
+            segments(c);
+        } catch (Throwable ignored) {
+            // Firebase baslamadiysa konular atlanir; sonraki acilista yine denenir
+        }
+    }
+
+    /** Sayfadan gelen kullanici kimligi (bos deger siler) ve etiketler (en fazla 20). */
+    private static synchronized void saveTag(Context c, String tag, boolean add) {
+        if (tag == null || tag.trim().length() == 0) return;
+        SharedPreferences sp = c.getSharedPreferences("webaa", Context.MODE_PRIVATE);
+        Set<String> tags = new HashSet<String>(sp.getStringSet("tags", new HashSet<String>()));
+        if (add) {
+            if (tags.size() >= 20) return;
+            tags.add(tag.trim());
+        } else {
+            tags.remove(tag.trim());
+        }
+        sp.edit().putStringSet("tags", tags).apply();
     }
 
     private WebView findWebView(View v) {
@@ -171,7 +212,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     private void attach(Activity a) {
         try {
             if (a == null || !MAIN.equals(a.getClass().getName())) return;
-            if (!bio && !notif && !fcm && !edge && !link) return;
+            if (!bio && !notif && !fcm && !edge && !link && !spa) return;
             WebView w = findWebView(a.findViewById(android.R.id.content));
             if (w == null) return;
             if (webRef != null && webRef.get() == w) return;
@@ -246,6 +287,21 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
         }
     }
 
+    /** Ana ekran file:// sayfasini yuklemeye yeni basladi: istemci sarilir ve ayni sayfa sanal adresten acilir. */
+    private void startSpa(Activity a) {
+        try {
+            if (!spa || Build.VERSION.SDK_INT < 26 || !MAIN.equals(a.getClass().getName())) return;
+            WebView w = findWebView(a.findViewById(android.R.id.content));
+            if (w == null || (spaRef != null && spaRef.get() == w)) return;
+            spaRef = new WeakReference<WebView>(w);
+            w.stopLoading();
+            w.setWebViewClient(new SpaClient(w.getWebViewClient(), a.getApplicationContext().getAssets()));
+            w.loadUrl(SpaPath.BASE + (splashMs > 0L ? "w2a_splash.html" : ""));
+        } catch (Throwable ignored) {
+            // olmazsa uygulama file:// adresiyle calismaya devam eder
+        }
+    }
+
     private static String extra(Intent i, String key) {
         String s = i.getStringExtra(key);
         return s == null ? "" : s;
@@ -291,6 +347,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     private boolean ready(WebView w) {
         String cur = w.getUrl();
         if (cur == null || w.getProgress() != 100) return false;
+        if (spa && !cur.startsWith("http")) return false;
         if (cur.split("[?#]", 2)[0].endsWith("w2a_splash.html")) return false;
         if (site.length() > 0 && !cur.startsWith("http")) return false;
         return attachedAt == 0L || SystemClock.uptimeMillis() >= attachedAt + splashMs + 800L;
@@ -315,7 +372,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     }
 
     private void whenReady(final Activity a, final WebView w, final String ln, final int tries) {
-        final Links r = Links.resolve(ln, site, PAGE, dlScheme, dlHost, dlPath);
+        final Links r = Links.resolve(ln, site, spa ? SpaPath.BASE : "file:///android_asset/index.html", dlScheme, dlHost, dlPath);
         if (r.kind == Links.NONE) return;
         if (r.kind == Links.EXTERNAL) {
             external(a, r.target);
@@ -449,6 +506,38 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
         }
 
         @JavascriptInterface
+        public void setUserId(String id) {
+            if (!seg) return;
+            Context c = act.getApplicationContext();
+            c.getSharedPreferences("webaa", Context.MODE_PRIVATE).edit().putString("uid", id == null ? "" : id.trim()).apply();
+            syncSeg(c);
+        }
+
+        @JavascriptInterface
+        public void addTag(String tag) {
+            if (!seg) return;
+            saveTag(act.getApplicationContext(), tag, true);
+            syncSeg(act.getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void removeTag(String tag) {
+            if (!seg) return;
+            saveTag(act.getApplicationContext(), tag, false);
+            syncSeg(act.getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public String installationId() {
+            return fcm ? act.getSharedPreferences("webaa_push", Context.MODE_PRIVATE).getString("fid", "") : "";
+        }
+
+        @JavascriptInterface
+        public void logEvent(String name, String params) {
+            if (analytics) Fb.log(act.getApplicationContext(), name, params);
+        }
+
+        @JavascriptInterface
         public String fcmToken() {
             if (!fcm) return "";
             try {
@@ -477,10 +566,15 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
         }
     }
 
-    @Override public void onActivityStarted(Activity a) { attach(a); }
+    @Override
+    public void onActivityStarted(Activity a) {
+        attach(a);   // kopruler yeni yuklemeden once eklenmeli
+        startSpa(a);
+    }
     @Override
     public void onActivityResumed(Activity a) {
         attach(a);
+        if (seg && MAIN.equals(a.getClass().getName())) syncSeg(a.getApplicationContext());
         startBg(a);
         try {
             openPending(a);

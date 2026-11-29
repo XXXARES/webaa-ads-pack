@@ -19,12 +19,14 @@ import com.google.firebase.messaging.FirebaseMessaging;
 /** Uygulama sureci acilirken calisir: bildirim kanalini kurar ve "all" konusuna abone eder. */
 public class PushBoot extends ContentProvider {
     static final String CHANNEL = "webaa_default";
+    private static boolean analytics = false;
 
     @Override
     public boolean onCreate() {
         final Context c = getContext();
         if (c == null) return true;
         init(c);
+        if (analytics) com.webaa.extpack.Fb.start(c);
         channel(c);
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
@@ -54,6 +56,7 @@ public class PushBoot extends ContentProvider {
                     .setApiKey(j.getString("apiKey"))
                     .setGcmSenderId(j.getString("senderId"))
                     .setProjectId(j.getString("projectId"));
+            analytics = j.optBoolean("analytics", false);
             String sb = j.optString("storageBucket", "");
             if (sb.length() > 0) b.setStorageBucket(sb);
             com.google.firebase.FirebaseApp.initializeApp(c, b.build());

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Yer tutucular: Webaa uygulama uretirken resources.arsc / resources.pb icinde google-services.json degerleriyle degistirir -->
+    <string name="google_app_id" translatable="false">WEBAA_GOOGLE_APP_ID</string>
+    <string name="gcm_defaultSenderId" translatable="false">WEBAA_SENDER_ID</string>
+    <string name="google_api_key" translatable="false">WEBAA_API_KEY</string>
+    <string name="project_id" translatable="false">WEBAA_PROJECT_ID</string>
+</resources>
