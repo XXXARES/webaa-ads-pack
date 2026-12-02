@@ -44,6 +44,7 @@ import org.json.JSONObject;
  *   site  : web adresi kaynakli uygulamanin baslangic adresi (dosyali uygulamada bos)
  *   spa   : uygulama dosyalari sanal https adresinden sunulur (Android 8+)
  *   analytics: Firebase Analytics ve Console uygulama ici mesaji
+ *   upd   : uzaktan guncelleme duyurusu dosyasinin (surum.json) https adresi (bkz. Upd)
  * fcm acikken ayrica sistem bildirimine dokununca gelen adres acilir ve uygulama ici mesaj gosterilir.
  * Her adim try/catch icindedir: burada hata olsa da uygulama acilir ve calisir.
  */
@@ -63,6 +64,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     private String site = "";
     private boolean spa = false;
     private boolean analytics = false;
+    private String upd = "";
     private WeakReference<WebView> spaRef = null;
     private long splashMs = 0L;
     private long attachedAt = 0L;
@@ -130,7 +132,8 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
             site = j.optString("site", "");
             spa = j.optBoolean("spa", false) && site.length() == 0 && Build.VERSION.SDK_INT >= 26;
             analytics = j.optBoolean("analytics", false) && fcm;
-            return bio || notif || fcm || seg || edge || bg || link || spa;
+            upd = j.optString("upd", "");
+            return bio || notif || fcm || seg || edge || bg || link || spa || upd.length() > 0;
         } catch (Throwable e) {
             return false;
         }
@@ -582,6 +585,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
                 front = new WeakReference<Activity>(a);
                 Iam.show(a, this);
             }
+            if (upd.length() > 0 && MAIN.equals(a.getClass().getName())) Upd.check(a, upd);
         } catch (Throwable ignored) {
         }
     }
@@ -599,7 +603,7 @@ public class ExtBoot extends ContentProvider implements Application.ActivityLife
     }
     @Override public void onActivityStopped(Activity a) { }
     @Override public void onActivitySaveInstanceState(Activity a, Bundle b) { }
-    @Override public void onActivityDestroyed(Activity a) { Iam.close(a); }
+    @Override public void onActivityDestroyed(Activity a) { Iam.close(a); Upd.close(a); }
 
     @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
     @Override public String getType(Uri u) { return null; }
